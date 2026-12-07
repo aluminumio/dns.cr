@@ -340,6 +340,12 @@ class DNS::Resolver
           when UDPSocket
             reply = resolve! socket: socket, ask_packet: dup_ask_packet, protocol_type: dns_server.protocolType rescue nil
 
+            # RFC 6891 §7: a server that does not know EDNS answers FORMERR; ask it once more without the OPT record.
+            if reply.try &.errorType.format_error?
+              dup_ask_packet = dup_ask_packet.without_edns
+              reply = (resolve! socket: socket, ask_packet: dup_ask_packet, protocol_type: dns_server.protocolType rescue nil) || reply
+            end
+
             unless reply.try &.errorType.no_error?
               options.addrinfo.maximumNumberOfMismatchRetries.times do
                 reply = (resolve! socket: socket, ask_packet: dup_ask_packet, protocol_type: dns_server.protocolType rescue nil) || reply
@@ -402,6 +408,12 @@ class DNS::Resolver
       case socket
       when UDPSocket
         reply = resolve! socket: socket, ask_packet: dup_ask_packet, protocol_type: dns_server.protocolType rescue nil
+
+        # RFC 6891 §7: a server that does not know EDNS answers FORMERR; ask it once more without the OPT record.
+        if reply.try &.errorType.format_error?
+          dup_ask_packet = dup_ask_packet.without_edns
+          reply = (resolve! socket: socket, ask_packet: dup_ask_packet, protocol_type: dns_server.protocolType rescue nil) || reply
+        end
 
         unless reply.try &.errorType.no_error?
           options.addrinfo.maximumNumberOfMismatchRetries.times do

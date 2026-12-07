@@ -183,6 +183,9 @@ struct DNS::Packet
   property additional : Set(Records)
   property! buffer : IO::Memory
 
+  # The UDP payload size every ask advertises in its EDNS0 OPT record (DNS Flag Day 2020).
+  EDNS_UDP_PAYLOAD_SIZE = 1232_u16
+
   def initialize(@arType : ARType, @protocolType : ProtocolType)
     @queries = Set(Sections::Question).new
     @answers = Set(Records).new
@@ -223,7 +226,15 @@ struct DNS::Packet
     packet.recursionAvailableType = RecursionAvailableFlag::False
     packet.authenticatedDataType = AuthenticatedDataFlag::False
     packet.checkingDisabledType = CheckingDisabledFlag::False
+    packet.additional << Records::OPT.new name: "", udpPayloadSize: EDNS_UDP_PAYLOAD_SIZE, higherBitsExtendedRcode: 0_u8, edns0Version: 0_u8, z: 0_u16
 
+    packet
+  end
+
+  # The same ask without its OPT record, for a server that answers FORMERR to EDNS (RFC 6891 §7).
+  def without_edns : Packet
+    packet = dup
+    packet.additional = additional.reject(Records::OPT).to_set
     packet
   end
 
@@ -375,13 +386,15 @@ struct DNS::Packet
 
     io.write_bytes 0_u16, IO::ByteFormat::BigEndian
 
-    #   * Additional count (2 Bytes)
+    #   * Additional count (2 Bytes), the EDNS0 OPT record only
 
-    io.write_bytes 0_u16, IO::ByteFormat::BigEndian
+    opt_records = additional.compact_map &.as?(Records::OPT)
+    io.write_bytes opt_records.size.to_u16, IO::ByteFormat::BigEndian
 
     # * Question count equals to 1 in general, but could be 0 or > 1 in very special cases
 
     queries.each &.to_io io: io
+    opt_records.each &.to_io io: io
   end
 
   {% for record_type in ["a", "aaaa"] %}
