@@ -348,6 +348,7 @@ class DNS::Resolver
             end
 
             socket.close rescue nil
+            reply = resolve_over_tcp dns_server: dns_server, ask_packet: dup_ask_packet if reply.try &.truncatedType?.try &.true?
             reply.try { |_reply| reply_mutex.synchronize { reply_packets << _reply } }
           when TCPSocket, OpenSSL::SSL::Socket::Client
             case socket
@@ -410,6 +411,7 @@ class DNS::Resolver
         end
 
         socket.close rescue nil
+        reply = resolve_over_tcp dns_server: dns_server, ask_packet: dup_ask_packet if reply.try &.truncatedType?.try &.true?
         reply.try { |_reply| reply_packets << _reply }
       when TCPSocket, OpenSSL::SSL::Socket::Client
         case socket
@@ -462,16 +464,21 @@ class DNS::Resolver
 
       HTTP::Client::Response.from_io io: socket, ignore_body: true
       _protocol_type = ProtocolType::UDP
+      buffer = uninitialized UInt8[4096_i32]
+      read_length = socket.read slice: buffer.to_slice
+      raise Exception.new "Resolver.resolve!: DNS query failed, zero bytes have been read!" if read_length.zero?
+      memory = IO::Memory.new buffer.to_slice[0_i32, read_length]
     else
       socket.write ask_packet.to_slice
       _protocol_type = protocol_type
+      # The 2-byte length prefix says how much to read, so an answer of any size is read whole.
+      length = socket.read_bytes UInt16, IO::ByteFormat::BigEndian
+      message = Bytes.new length.to_i32 + 2_i32
+      IO::ByteFormat::BigEndian.encode length, message
+      socket.read_fully message[2_i32, length.to_i32]
+      memory = IO::Memory.new message
     end
 
-    buffer = uninitialized UInt8[4096_i32]
-    read_length = socket.read slice: buffer.to_slice
-    raise Exception.new "Resolver.resolve!: DNS query failed, zero bytes have been read!" if read_length.zero?
-
-    memory = IO::Memory.new buffer.to_slice[0_i32, read_length]
     reply = Packet.from_io protocol_type: _protocol_type, io: memory, options: options
 
     raise Exception.new String.build { |io| io << "Resolver.resolve!: DNS query failed, Possibly because the server is not responding!" } unless reply
@@ -481,6 +488,20 @@ class DNS::Resolver
     reply.protocolType = ProtocolType::HTTPS if protocol_type.https?
 
     reply
+  end
+
+  # RFC 7766: a UDP reply with the truncated flag has no usable answer, so ask the same server
+  # again over TCP. nil when TCP gives no reply, so the truncated reply is never used.
+  private def resolve_over_tcp(dns_server : Address, ask_packet : Packet) : Packet?
+    tcp_server = Address::TCP.new ipAddress: dns_server.ipAddress, timeout: dns_server.timeout
+    socket = tcp_server.create_socket!
+    tcp_ask_packet = ask_packet.dup
+    tcp_ask_packet.protocolType = ProtocolType::TCP
+    resolve! dns_server: tcp_server, socket: socket, ask_packet: tcp_ask_packet, protocol_type: ProtocolType::TCP
+  rescue
+    nil
+  ensure
+    socket.try &.close rescue nil
   end
 
   def __create_socket_exception_call(ip_address : Socket::IPAddress, exception : Exception)
