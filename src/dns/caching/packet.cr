@@ -31,6 +31,7 @@ module DNS::Caching
             {% for available_type in AvailableRecordFlags %}
           when .{{available_type.downcase.id}}?
             return if entry.{{available_type.downcase.id}}.empty?
+            return if entry.{{available_type.downcase.id}}ExpiresAt <= Time.local
 
             packets = [] of DNS::Packet
             entry.{{available_type.downcase.id}}.each { |packet| packets << packet }
@@ -53,8 +54,12 @@ module DNS::Caching
       set host: host, record_type: record_type, packets: packets.to_set
     end
 
+    # An entry expires at its smallest record TTL (answer, or authority for an empty answer).
+    # A truncated reply, or one with no TTL to expire by, is not cached.
     def set(host : String, record_type : DNS::Packet::RecordFlag, packets : Set(DNS::Packet))
       return if packets.empty?
+      return if packets.any? &.truncatedType?.try &.true?
+      return unless ttl = Packet.smallest_ttl packets
       @mutex.synchronize { entries.shift } if full?
 
       @mutex.synchronize do
@@ -65,12 +70,18 @@ module DNS::Caching
             {% for available_type in AvailableRecordFlags %}
           when .{{available_type.downcase.id}}?
             entry.{{available_type.downcase.id}} = packets
+            entry.{{available_type.downcase.id}}ExpiresAt = Time.local + ttl
             {% end %}
           end
         {% end %}
 
         entries[host] = entry
       end
+    end
+
+    def self.smallest_ttl(packets : Set(DNS::Packet)) : Time::Span?
+      records = packets.flat_map { |packet| packet.answers.empty? ? packet.authority.to_a : packet.answers.to_a }
+      records.compact_map { |record| record.ttl if record.responds_to? :ttl }.min?
     end
 
     struct Entry
@@ -88,6 +99,8 @@ module DNS::Caching
       def {{record_type.downcase.id}} : Set(DNS::Packet)
         @{{record_type.downcase.id}} ||= Set(DNS::Packet).new
       end
+
+      property {{record_type.downcase.id}}ExpiresAt : Time = Time::UNIX_EPOCH
       {% end %}
     end
   end
