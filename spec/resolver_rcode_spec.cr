@@ -40,7 +40,7 @@ class StubDNSServer
     io.write_bytes (@answer ? 1_u16 : 0_u16), IO::ByteFormat::BigEndian
     io.write_bytes 0_u16, IO::ByteFormat::BigEndian
     io.write_bytes 0_u16, IO::ByteFormat::BigEndian
-    io.write query[12, query.size - 12] # question, as asked
+    io.write query[12, question_end(query) - 12] # question, as asked
     if @answer
       io.write_bytes 0xC00C_u16, IO::ByteFormat::BigEndian # name: pointer to the question
       io.write_bytes 1_u16, IO::ByteFormat::BigEndian      # A

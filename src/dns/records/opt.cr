@@ -9,6 +9,17 @@ struct DNS::Records
     def initialize(@name : String, @udpPayloadSize : UInt16, @higherBitsExtendedRcode : UInt8, @edns0Version : UInt8, @z : UInt16)
     end
 
+    # As an ask writes it: root name, no options (RFC 6891 §6.1.2).
+    def to_io(io : IO)
+      io.write_byte 0_u8
+      io.write_bytes Packet::RecordFlag::OPT.value, IO::ByteFormat::BigEndian
+      io.write_bytes udpPayloadSize, IO::ByteFormat::BigEndian
+      io.write_bytes higherBitsExtendedRcode, IO::ByteFormat::BigEndian
+      io.write_bytes edns0Version, IO::ByteFormat::BigEndian
+      io.write_bytes z, IO::ByteFormat::BigEndian
+      io.write_bytes 0_u16, IO::ByteFormat::BigEndian
+    end
+
     def self.from_io(name : String, protocol_type : ProtocolType, io : IO, buffer : IO::Memory, options : Options = Options.new, maximum_length : UInt16 = 512_u16) : OPT
       udp_payload_size = read_udp_payload_size! io: io
       higher_bits_extended_rcode = read_higher_bits_extended_rcode! io: io
